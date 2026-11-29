@@ -9,3 +9,4 @@ wheels/
 # Virtual environments
 .venv
 keys/*
+.DS_Store

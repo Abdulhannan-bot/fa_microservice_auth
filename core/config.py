@@ -69,7 +69,7 @@ class RabbitMQSettings(BaseModel):
 class JWTSettings(BaseModel):
     ALGORITHM: str = 'RS256'
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    RESFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    REFRESHTOKEN_EXPIRE_DAYS: int = 30
     PRIVATE_KEY_PATH: Optional[str]
     PUBLIC_KEY_PATH: Optional[str]
     PRIVATE_KEY_PEM: Optional[str]

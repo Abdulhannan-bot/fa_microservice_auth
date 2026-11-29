@@ -20,5 +20,9 @@ class ResendOTPRequest(BaseModel):
     email: EmailStr
 
 
-class TokenResponse(BaseModel):
+class MessageResponse(BaseModel):
     message: str
+
+
+class ErrorResponse(BaseModel):
+    detail: str

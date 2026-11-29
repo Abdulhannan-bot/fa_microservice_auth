@@ -1,6 +1,6 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-
+import uuid
 from fastapi import HTTPException, status
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -41,12 +41,16 @@ def _get_public_key() -> str:
 
 def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     if expires_delta is None:
         expires_delta = timedelta(minutes=settings.JWT.ACCESS_TOKEN_EXPIRE_MINUTES)
 
     expire = now + expires_delta
-    to_encode.update({"exp": expire, "iat": now})
+    to_encode.update({
+        "exp": expire,
+        "iat": now,
+        "jti": uuid.uuid4().hex
+    })
 
     return jwt.encode(to_encode, _get_private_key(), algorithm=settings.JWT.ALGORITHM)
 
