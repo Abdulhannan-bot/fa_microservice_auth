@@ -14,20 +14,28 @@ from services.auth_services import (
     resend_otp,
     verify_otp,
     logout_user,
-    logout_all_sessions
+    logout_all_sessions,
+    refresh_session
+)
+
+from core.rate_limit import (
+    limit_register,
+    limit_login,
+    limit_otp_verify,
+    limit_otp_resend
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.post(
-        "/register",
-        response_model=MessageResponse,
-        status_code=status.HTTP_201_CREATED,
-        summary="Register a new user and email an OTP",
-        responses={400: {"model": ErrorResponse, "description": "User already exists"}},
+    "/register",
+    response_model=MessageResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start registration",
 )
-def register(payload: RegisterRequest) -> MessageResponse:
+def register(payload: RegisterRequest, request: Request) -> MessageResponse:
+    limit_register(request)
     return register_user(payload)
 
 
@@ -37,7 +45,8 @@ def register(payload: RegisterRequest) -> MessageResponse:
     summary="Check credentials and email an OTP",
     responses={401: {"model": ErrorResponse, "description": "Invalid credentials"}},
 )
-def login(payload: LoginRequest) -> MessageResponse:
+def login(payload: LoginRequest, request: Request) -> MessageResponse:
+    limit_login(request)
     return login_user(payload)
 
 
@@ -45,28 +54,22 @@ def login(payload: LoginRequest) -> MessageResponse:
     "/verify-otp",
     response_model=MessageResponse,
     summary="Verify the OTP and start a session",
-    description="On success, sets httpOnly `access_token` and `refresh_token` cookies. "
-    "No token is returned in the body.",
-    responses={
-        400: {"model": ErrorResponse, "description": "Invalid or expired OTP"},
-        404: {"model": ErrorResponse, "description": "User not found"},
-    },
+    description="On success, sets httpOnly `access_token` and `refresh_token` cookies.",
+    responses={400: {"model": ErrorResponse, "description": "Invalid or expired OTP"}},
 )
-def verify_otp_route(payload: VerifyOTPRequest, response: Response) -> MessageResponse:
+def verify_otp_route(payload: VerifyOTPRequest, request: Request, response: Response) -> MessageResponse:
+    limit_otp_verify(request)
     return verify_otp(payload, response)
 
 
 @router.post(
     "/resend-otp",
     response_model=MessageResponse,
-    summary="Resend the OTP (rate limited by a cooldown)",
-    responses={
-        404: {"model": ErrorResponse, "description": "User not found"},
-        429: {"model": ErrorResponse, "description": "Resend cooldown active"},
-    },
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Request a new OTP",
 )
-@router.post("/resend-otp", response_model=MessageResponse)
-def resend_otp_route(payload: ResendOTPRequest) -> MessageResponse:
+def resend_otp_route(payload: ResendOTPRequest, request: Request) -> MessageResponse:
+    limit_otp_resend(request)
     return resend_otp(payload)
 
 
@@ -77,7 +80,6 @@ def resend_otp_route(payload: ResendOTPRequest) -> MessageResponse:
     description="Revokes the access and refresh tokens and clears both cookies. "
     "Idempotent: always returns 200.",
 )
-@router.post("/logout", response_model=MessageResponse)
 def logout_route(request: Request, response: Response) -> MessageResponse:
     return logout_user(
         request.cookies.get("access_token"),
@@ -102,3 +104,14 @@ def logout_all_route(request: Request, response: Response) -> MessageResponse:
         request.cookies.get("refresh_token"),
         response,
     )
+
+@router.post(
+    "/refresh",
+    response_model=MessageResponse,
+    summary="Get a new access token using the refresh cookie",
+    description="Sets a new `access_token` cookie. The refresh token is not replaced, so "
+    "concurrent calls are safe.",
+    responses={401: {"model": ErrorResponse, "description": "Refresh token invalid, expired or revoked"}},
+)
+def refresh_route(request: Request, response: Response) -> MessageResponse:
+    return refresh_session(request.cookies.get("refresh_token"), response)
