@@ -1,23 +1,33 @@
-from pydantic import BaseModel, EmailStr
+from typing import Annotated
+from pydantic import BaseModel, EmailStr, Field, StringConstraints, field_validator
+from core.constants import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 
+NewPassword = Annotated[str, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
+OTPCode = Annotated[str, StringConstraints(pattern=r"^\d{6}$")]
 
-class RegisterRequest(BaseModel):
+class _EmailModel(BaseModel):
     email: EmailStr
-    password: str
+
+    @field_validator("email", model="before")
+    @classmethod
+    def _mormalize_email(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+    
+
+class RegisterRequest(_EmailModel):
+    password: NewPassword
 
 
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
+class LoginRequest(_EmailModel):
+    password: str = Field(max_length=MAX_PASSWORD_LENGTH)
 
 
-class VerifyOTPRequest(BaseModel):
-    email: EmailStr
-    otp: str
+class VerifyOTPRequest(_EmailModel):
+    otp: OTPCode
 
 
-class ResendOTPRequest(BaseModel):
-    email: EmailStr
+class ResendOTPRequest(_EmailModel):
+    pass
 
 
 class MessageResponse(BaseModel):

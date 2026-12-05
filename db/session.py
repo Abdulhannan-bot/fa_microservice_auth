@@ -1,16 +1,21 @@
-from typing import Generator
+from collections.abc import Generator
 
 from sqlalchemy import create_engine
-from sqlalchemy import Session, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from core.config import get_settings
-from db.base import Base
-
 
 settings = get_settings()
 
-engine = create_engine(settings.DB.dsn, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+engine = create_engine(
+    settings.DB.dsn(),
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+    pool_recycle=1800,  # avoids MySQL "server has gone away" on idle connections
+)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
 
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
@@ -19,5 +24,4 @@ def get_db() -> Generator[Session, None, None]:
     finally:
         db.close()
 
-def init_db() -> None:
-    Base.metadata.create_all(bind=engine)
+# Schema creation belongs in Alembic migrations, not create_all() at runtime.

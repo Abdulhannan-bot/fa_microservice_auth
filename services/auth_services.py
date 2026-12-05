@@ -1,81 +1,109 @@
-import time
 import hmac
-import random
+import logging
+import secrets
+import hashlib
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Tuple
-
+from typing import Any
 from fastapi import HTTPException, Response, status
-from services.redis_layer import (
-    revoke_token,
-    revoke_all_user_sessions,
-    is_session_revoked
-)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from core.config import get_settings
 from core.security import (
-    create_access_token, 
+    create_access_token,
+    decode_access_token,
     get_password_hash,
     verify_password,
-    decode_access_token
 )
-
+from db.models import utcnow
+from repositories import (
+    otp_repository as otps,
+    user_repository as users
+)
 from schemas.auth import (
     LoginRequest,
+    MessageResponse,
     RegisterRequest,
     ResendOTPRequest,
     VerifyOTPRequest,
-    MessageResponse,
+)
+from services.redis_layer import (
+    is_session_revoked,
+    revoke_all_user_sessions,
+    revoke_token,
 )
 
-
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
-user_db: Dict[str, Dict[str, Any]] = {}
-otp_store: Dict[str, Dict[str, Any]] = {}
+# TODO: replace both with the DB (users) and Redis (OTPs with TTL). They are
+# per-process, so they break with multiple workers and are lost on restart.
+user_db: dict[str, dict[str, Any]] = {}
+otp_store: dict[str, dict[str, Any]] = {}
+
+OTP_PURPOSE_AUTH = "auth"
 OTP_TTL_SECONDS = 300
 RESEND_COOLDOWN_SECONDS = 45
+MAX_OTP_ATTEMPTS = 5
+REFRESH_COOKIE_PATH = "/auth"
 
-REGISTER_MESSAGE = "If this emeil can be registered, a verification code has been sent"
-RESEND_MESSAGE = "If this account exists, a verification code has been sent"
+REGISTER_MESSAGE = "If this email can be registered, a verification code has been sent."
+RESEND_MESSAGE = "If this account exists, a verification code has been sent."
+
+# Verified against when the email is unknown, so response time doesn't reveal
+# whether an account exists.
+_DUMMY_HASH = get_password_hash("timing-equalisation-only")
 
 
+# ------------------------------------------------------------------ OTP
 def _generate_otp() -> str:
-    return f"{random.randint(100000, 999999)}"
+    return f"{secrets.randbelow(1_000_000):06d}"
 
+def _hash_otp(user_id: int, otp: str) -> str:
+    """HMAC with a server-side pepper; bound to the user so equal codes hash differently."""
+    return hmac.new(
+        settings.OTP_PEPPER.get_secret_value().encode(),
+        f"{user_id}:{otp}".encode(),
+        hashlib.sha256
+    ).hexdigest()
 
 def _send_otp(email: str, otp: str) -> None:
+    # TODO: enqueue a Celery task (services/tasks.py) instead of sending inline.
     if settings.DEBUG:
-        print(f"OTP for {email}: {otp}")
+        logger.debug("OTP for %s: %s", email, otp)
 
-
-def _store_otp(email: str, otp: str) -> None:
-    now = datetime.now(timezone.utc)
-    otp_store[email] = {
-        "code": otp,
-        "expires_at": now + timedelta(seconds=OTP_TTL_SECONDS),
-        "last_sent_at": now,
-    }
-
-def _send_new_otp(email: str) -> None:
-    otp = _generate_otp()
-    _store_otp(email, otp)
-    _send_otp(email, otp)
-
-
-def _get_pending_otp(email: str) -> Dict[str, Any] | None:
-    return otp_store.get(email)
-
-
-def _cooldown_active(email: str) -> bool:
-    pending = _get_pending_otp(email)
-    if not pending:
+def _cooldown_active(db: Session, user_id: int) -> bool:
+    otp = otps.get(db, user_id, OTP_PURPOSE_AUTH)
+    if otp is None:
         return False
-    elapsed = (datetime.now(timezone.utc) - pending["last_sent_at"]).total_seconds()
-    return elapsed < RESEND_COOLDOWN_SECONDS
+    return (utcnow() - otp.last_sent_at).total_seconds() < RESEND_COOLDOWN_SECONDS
 
 
-def _create_auth_tokens(email: str) -> Tuple[str, str]:
+def _issue_otp(db: Session, user_id: int, email: str) -> None:
+    now = utcnow()
+    code = _generate_otp()
+    try:
+        otps.upsert(
+            db,
+            user_id=user_id,
+            purpose=OTP_PURPOSE_AUTH,
+            code_hash=_hash_otp(user_id,code),
+            expires_at=now+timedelta(seconds=OTP_TTL_SECONDS),
+            now=now
+        )
+        db.commit()
+    except InterruptedError:
+        # A concurrent request inserted the row first; its code stays valid.
+        db.rollback()
+        logger.info("Concurrent OTP issue for user %s; keeping existing code", user_id)
+        return
+    _send_otp(email, code)
+
+
+# --------------------------------------------------------------- tokens
+def _create_auth_tokens(email: str) -> tuple[str, str]:
     access_token = create_access_token(
-        data={"sub": email},
+        data={"sub": email, "type": "access"},
         expires_delta=timedelta(minutes=settings.JWT.ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     refresh_token = create_access_token(
@@ -90,10 +118,12 @@ def _set_access_cookie(response: Response, access_token: str) -> None:
         "access_token",
         access_token,
         httponly=True,
-        secure=False,
+        secure=settings.COOKIE_SECURE,
         samesite="lax",
-        max_age=int(settings.JWT.ACCESS_TOKEN_EXPIRE_MINUTES) * 60,
+        max_age=settings.JWT.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
     )
+
 
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
     _set_access_cookie(response, access_token)
@@ -101,10 +131,25 @@ def _set_auth_cookies(response: Response, access_token: str, refresh_token: str)
         "refresh_token",
         refresh_token,
         httponly=True,
-        secure=False,
+        secure=settings.COOKIE_SECURE,
         samesite="lax",
-        max_age=60 * 60 * 24 * 30,
+        max_age=settings.JWT.REFRESHTOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        path=REFRESH_COOKIE_PATH,  # only sent to /auth/* endpoints
     )
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(
+        "access_token", path="/", httponly=True, secure=settings.COOKIE_SECURE, samesite="lax"
+    )
+    response.delete_cookie(
+        "refresh_token",
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+    )
+
 
 def _revoke_cookie_token(token: str | None) -> None:
     if not token:
@@ -119,6 +164,7 @@ def _revoke_cookie_token(token: str | None) -> None:
     if jti and ttl > 0:
         revoke_token(jti, ttl, token)
 
+
 def _subject_from_tokens(*tokens: str | None) -> str | None:
     """Return `sub` from the first cookie token that is still cryptographically valid."""
     for token in tokens:
@@ -130,108 +176,101 @@ def _subject_from_tokens(*tokens: str | None) -> str | None:
             continue
     return None
 
-def _clear_auth_cookies(response: Response) -> None:
-    for name in ("access_token", "refresh_token"):
-        response.delete_cookie(name, httponly=True, secure=False, samesite="lax")
-
 
 def revoke_all_sessions_for(sub: str) -> bool:
     """Reusable by logout-all, password change, password reset, account compromise."""
-    ttl = int(settings.JWT.REFRESHTOKEN_EXPIRE_DAYS)*24*60*60
+    ttl = int(settings.JWT.REFRESHTOKEN_EXPIRE_DAYS) * 24 * 60 * 60
     return revoke_all_user_sessions(sub, ttl)
 
-def register_user(payload: RegisterRequest) -> MessageResponse:
-    existing = user_db.get(payload.email)
 
-    if existing is None:
-        user_db[payload.email] = {
-            "email": payload.email,
-            "password_hash": get_password_hash(payload.password),
-            "is_verified": False,
-        }
-        _send_new_otp(payload.email)
-    else:
-        get_password_hash(payload.password)
-        if not existing["is_verified"] and not _cooldown_active(payload.email):
-            _send_new_otp(payload.email)
+# ------------------------------------------------------------- use cases
+def register_user(db: Session, payload: RegisterRequest) -> MessageResponse:
+    # Always hash first: equalises timing between new and existing emails, and
+    # keeps the CPU-heavy work outside any DB transaction.
+    password_hash = get_password_hash(payload.password)
+    user = users.get_user_email(Session, payload.email)
+    created = False
+
+    if user is None:
+        try:
+            user = users.create(db, payload.email, password_hash)
+            db.commit()
+            created = True
+        except IntegrityError:
+            # Lost a race with a concurrent registration of the same email.
+            db.rollback()
+            user = users.get_by_email(db, payload.email)
+
+    if user is not None and (
+        created or (not user.is_verified and not _cooldown_active(db, user.user_id))
+    ):
+        _issue_otp(db, user.id, payload.email)
 
     return MessageResponse(message=REGISTER_MESSAGE)
 
-   
-def login_user(payload: LoginRequest) -> MessageResponse:
-    user = user_db.get(payload.email)
-    if not user or not verify_password(payload.password, user["password_hash"]):
+
+def login_user(db: Session, payload: LoginRequest) -> MessageResponse:
+    user = users.get_user_email(db, payload.email)
+    user_id = user.id if user else None
+    stored_hash = user.password_hash if user else _DUMMY_HASH
+    db.rollback() # return the pooled connection before the CPU-heavy hash check
+
+    password_ok = verify_password(payload.password, stored_hash)
+    if not user_id or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
         )
 
-    otp = _generate_otp()
-    _store_otp(payload.email, otp)
-    _send_otp(payload.email, otp)
+    if not _cooldown_active(db, user_id):
+        _issue_otp(db, user_id, payload.email)
 
     return MessageResponse(message="OTP sent to email.")
 
 
-def verify_otp(payload: VerifyOTPRequest, response: Response) -> MessageResponse:
-    user = user_db.get(payload.email)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+def verify_otp(db: Session, payload: VerifyOTPRequest, response: Response) -> MessageResponse:
+    now = utcnow()
+    user = users.get_user_email(payload.email)
+    candidate = _hash_otp(user.id if user else 0, payload.otp)
+    # Row lock serialises concurrent guesses so the attempt counter can't be bypassed.
+    otp = otps.get(db, user.id, OTP_PURPOSE_AUTH, for_update=True)
 
-    pending = _get_pending_otp(payload.email)
-    if not pending or pending["code"] != payload.otp:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid OTP",
-        )
+    valid = False
 
-    if pending["expires_at"] < datetime.now(timezone.utc):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OTP expired",
-        )
+    if otp is not None:
+        if otp.expires_at < now and otp.attempts >= MAX_OTP_ATTEMPTS:
+            otps.delete(db, otp) # dead OTP: force the user to request a new one
+        elif hmac.compare_digest(otp.code_hash, candidate):
+            valid = True
+        else:
+            otp.attempts += 1
 
-    user["is_verified"] = True
-    access_token, refresh_token = _create_auth_tokens(payload.email)
-    _set_auth_cookies(response, access_token, refresh_token)
-
-    return MessageResponse(message="OTP verified successfully.")
-
-
-def resend_otp(payload: ResendOTPRequest) -> MessageResponse:
-    # Unknown email, or still inside the cooldown: do nothing, answer the same way.
-    if payload.email in user_db and not _cooldown_active(payload.email):
-        _send_new_otp(payload.email)
-    return MessageResponse(message=RESEND_MESSAGE)
-
-
-def verify_otp(payload: VerifyOTPRequest, response: Response) -> MessageResponse:
-    user = user_db.get(payload.email)
-    pending = _get_pending_otp(payload.email)
-
-    valid = (
-        user is not None
-        and pending is not None
-        and hmac.compare_digest(pending["code"].encode(), payload.otp.encode())
-        and pending["expires_at"] >= datetime.now(timezone.utc)
-    )
     if not valid:
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired OTP",
         )
 
-    user["is_verified"] = True
+    otps.delete(db, otp)  # single-use
+    user.is_verified = True
+    db.commit()
+
     access_token, refresh_token = _create_auth_tokens(payload.email)
     _set_auth_cookies(response, access_token, refresh_token)
 
     return MessageResponse(message="OTP verified successfully.")
 
 
-def refresh_session(refresh_token: str | None, response: Response) -> MessageResponse:
+def resend_otp(db: Session, payload: ResendOTPRequest) -> MessageResponse:
+    # Unknown email, or still inside the cooldown: do nothing, answer the same way.
+    user = users.get_by_email(db, payload.email)
+    if user is not None and not _cooldown_active(db, user.id):
+        _issue_otp(db, user.id, payload.email)
+    return MessageResponse(message=RESEND_MESSAGE)
+
+
+def refresh_session(db: Session, refresh_token: str | None, response: Response) -> MessageResponse:
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Session expired, please log in again",
@@ -239,21 +278,19 @@ def refresh_session(refresh_token: str | None, response: Response) -> MessageRes
     if not refresh_token:
         raise unauthorized
 
-    claims = decode_access_token(refresh_token)      # raises 401 on bad signature or expiry
-    if claims.get("type") != "refresh":              # an access token must not work here
+    claims = decode_access_token(refresh_token)  # raises 401 on bad signature or expiry
+    if claims.get("type") != "refresh":  # an access token must not work here
         raise unauthorized
 
-    # Logged out, or logged out of all devices?
     if is_session_revoked(claims.get("jti"), claims["sub"], int(claims.get("iat", 0))):
         raise unauthorized
 
-    # The user must still exist and be verified (becomes a DB lookup later)
-    user = user_db.get(claims["sub"])
-    if not user or not user["is_verified"]:
+    user = users.get_user_email(db, claims["sub"])
+    if not user or not user.is_verified:
         raise unauthorized
 
     access_token = create_access_token(
-        data={"sub": claims["sub"]},
+        data={"sub": claims["sub"], "type": "access"},
         expires_delta=timedelta(minutes=settings.JWT.ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     _set_access_cookie(response, access_token)
@@ -268,19 +305,16 @@ def logout_user(
     _clear_auth_cookies(response)
     return MessageResponse(message="Logged out successfully.")
 
-def logout_all_sessions(
-        access_token: str | None,
-        refresh_token: str | None,
-        response: Response
-) -> MessageResponse:
-    # Unlike /logout this is an account action, so it must be authenticated:
-    # silently "succeeding" for an anonymous caller would be misleading.
 
+def logout_all_sessions(
+    access_token: str | None, refresh_token: str | None, response: Response
+) -> MessageResponse:
+    # An account action, so it must be authenticated.
     sub = _subject_from_tokens(access_token, refresh_token)
     if sub is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated"
+            detail="Not authenticated",
         )
 
     if not revoke_all_sessions_for(sub):

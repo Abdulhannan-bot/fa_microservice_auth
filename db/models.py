@@ -1,7 +1,14 @@
-from sqlalchemy import String, Boolean, DateTime
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
+
 from db.base import Base
-from datetime import datetime
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -10,7 +17,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
 
 class OTPCode(Base):
     __tablename__ = "otp_codes"
@@ -19,5 +27,5 @@ class OTPCode(Base):
     email: Mapped[str] = mapped_column(String(255), index=True)
     code: Mapped[str] = mapped_column(String(6))
     purpose: Mapped[str] = mapped_column(String(50))
-    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used: Mapped[bool] = mapped_column(Boolean, default=False)

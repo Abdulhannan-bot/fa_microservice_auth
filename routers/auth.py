@@ -1,28 +1,28 @@
-from fastapi import APIRouter, Request, Response, status
-
+from fastapi import APIRouter, Depends, Request, Response, status
+from sqlalchemy.orm import Session
+from core.rate_limit import (
+    limit_login,
+    limit_otp_resend,
+    limit_otp_verify,
+    limit_register,
+)
+from db.session import get_db
 from schemas.auth import (
+    ErrorResponse,
     LoginRequest,
+    MessageResponse,
     RegisterRequest,
     ResendOTPRequest,
-    MessageResponse,
-    ErrorResponse,
     VerifyOTPRequest,
 )
 from services.auth_services import (
     login_user,
+    logout_all_sessions,
+    logout_user,
+    refresh_session,
     register_user,
     resend_otp,
     verify_otp,
-    logout_user,
-    logout_all_sessions,
-    refresh_session
-)
-
-from core.rate_limit import (
-    limit_register,
-    limit_login,
-    limit_otp_verify,
-    limit_otp_resend
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -34,9 +34,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     status_code=status.HTTP_202_ACCEPTED,
     summary="Start registration",
 )
-def register(payload: RegisterRequest, request: Request) -> MessageResponse:
+def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)) -> MessageResponse:
     limit_register(request)
-    return register_user(payload)
+    return register_user(db, payload)
 
 
 @router.post(
@@ -45,9 +45,11 @@ def register(payload: RegisterRequest, request: Request) -> MessageResponse:
     summary="Check credentials and email an OTP",
     responses={401: {"model": ErrorResponse, "description": "Invalid credentials"}},
 )
-def login(payload: LoginRequest, request: Request) -> MessageResponse:
-    limit_login(request)
-    return login_user(payload)
+def login(
+    payload: LoginRequest, request: Request, db: Session = Depends(get_db)
+) -> MessageResponse:
+    limit_login(request, payload.email)
+    return login_user(db, payload)
 
 
 @router.post(
@@ -57,9 +59,14 @@ def login(payload: LoginRequest, request: Request) -> MessageResponse:
     description="On success, sets httpOnly `access_token` and `refresh_token` cookies.",
     responses={400: {"model": ErrorResponse, "description": "Invalid or expired OTP"}},
 )
-def verify_otp_route(payload: VerifyOTPRequest, request: Request, response: Response) -> MessageResponse:
-    limit_otp_verify(request)
-    return verify_otp(payload, response)
+def verify_otp_route(
+    payload: VerifyOTPRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    limit_otp_verify(request, payload.email)
+    return verify_otp(db, payload, response)
 
 
 @router.post(
@@ -68,9 +75,11 @@ def verify_otp_route(payload: VerifyOTPRequest, request: Request, response: Resp
     status_code=status.HTTP_202_ACCEPTED,
     summary="Request a new OTP",
 )
-def resend_otp_route(payload: ResendOTPRequest, request: Request) -> MessageResponse:
-    limit_otp_resend(request)
-    return resend_otp(payload)
+def resend_otp_route(
+    payload: ResendOTPRequest, request: Request, db: Session = Depends(get_db)
+) -> MessageResponse:
+    limit_otp_resend(request, payload.email)
+    return resend_otp(db, payload)
 
 
 @router.post(
@@ -86,6 +95,7 @@ def logout_route(request: Request, response: Response) -> MessageResponse:
         request.cookies.get("refresh_token"),
         response,
     )
+
 
 @router.post(
     "/logout-all",
@@ -105,13 +115,18 @@ def logout_all_route(request: Request, response: Response) -> MessageResponse:
         response,
     )
 
+
 @router.post(
     "/refresh",
     response_model=MessageResponse,
     summary="Get a new access token using the refresh cookie",
     description="Sets a new `access_token` cookie. The refresh token is not replaced, so "
     "concurrent calls are safe.",
-    responses={401: {"model": ErrorResponse, "description": "Refresh token invalid, expired or revoked"}},
+    responses={
+        401: {"model": ErrorResponse, "description": "Refresh token invalid, expired or revoked"}
+    },
 )
-def refresh_route(request: Request, response: Response) -> MessageResponse:
-    return refresh_session(request.cookies.get("refresh_token"), response)
+def refresh_route(
+    request: Request, response: Response, db: Session = Depends(get_db)
+) -> MessageResponse:
+    return refresh_session(db, request.cookies.get("refresh_token"), response)

@@ -10,3 +10,7 @@ wheels/
 .venv
 keys/*
 .DS_Store
+.secrets/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
