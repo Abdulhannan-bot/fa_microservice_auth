@@ -22,6 +22,11 @@ REGISTER_IP = Policy("register:ip", 5, 5 / 3600, fail_open=False)
 OTP_VERIFY_EMAIL = Policy("otp_verify:email", 5, 5 / 900, fail_open=False)
 OTP_RESEND_EMAIL = Policy("otp_resend:email", 3, 3 / 3600, fail_open=False)
 OTP_RESEND_IP = Policy("otp_resend:ip", 10, 10 / 3600, fail_open=False)
+FORGOT_IP = Policy("forgot:ip", 10, 10 / 3600, fail_open=False)
+FORGOT_EMAIL = Policy("forgot:email", 3, 3 / 3600, fail_open=False)
+RESET_IP = Policy("reset:ip", 20, 20 / 3600, fail_open=False)
+RESET_EMAIL = Policy("reset:email", 5, 5 / 900, fail_open=False)
+
 
 
 def _h(value: str) -> str:
@@ -68,3 +73,12 @@ def limit_otp_verify(request: Request, email: str) -> None:
 def limit_otp_resend(request: Request, email: str) -> None:
     enforce(OTP_RESEND_IP, client_ip(request))
     enforce(OTP_RESEND_EMAIL, _h(email))
+
+def limit_forgot_password(request: Request, email: str) -> None:
+    enforce(FORGOT_IP, client_ip(request))
+    enforce(FORGOT_EMAIL, _h(email))
+
+
+def limit_reset_password(request: Request, email: str) -> None:
+    enforce(RESET_IP, client_ip(request))
+    enforce(RESET_EMAIL, _h(email))

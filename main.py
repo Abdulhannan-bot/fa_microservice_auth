@@ -7,6 +7,9 @@ from sqlalchemy import text
 from core.config import get_settings
 from db.session import engine
 from routers.auth import router as auth_router
+from routers.otp import router as otp_router
+from routers.password import router as password_router
+
 from services.redis_layer import redis_client
 
 settings = get_settings()
@@ -25,6 +28,8 @@ if settings.CORS_ORIGINS:
     )
 
 app.include_router(auth_router)
+app.include_router(otp_router)
+app.include_router(password_router)
 
 
 @app.get("/health", tags=["ops"])

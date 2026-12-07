@@ -1,28 +1,16 @@
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.orm import Session
-from core.rate_limit import (
-    limit_login,
-    limit_otp_resend,
-    limit_otp_verify,
-    limit_register,
-)
+
+from core.rate_limit import limit_login, limit_register
 from db.session import get_db
-from schemas.auth import (
-    ErrorResponse,
-    LoginRequest,
-    MessageResponse,
-    RegisterRequest,
-    ResendOTPRequest,
-    VerifyOTPRequest,
-)
-from services.auth_services import (
+from schemas.auth import LoginRequest, RegisterRequest
+from schemas.common import ErrorResponse, MessageResponse
+from services.auth_service import (
     login_user,
     logout_all_sessions,
     logout_user,
     refresh_session,
     register_user,
-    resend_otp,
-    verify_otp,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -34,7 +22,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     status_code=status.HTTP_202_ACCEPTED,
     summary="Start registration",
 )
-def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)) -> MessageResponse:
+def register(
+    payload: RegisterRequest, request: Request, db: Session = Depends(get_db)
+) -> MessageResponse:
     limit_register(request)
     return register_user(db, payload)
 
@@ -50,36 +40,6 @@ def login(
 ) -> MessageResponse:
     limit_login(request, payload.email)
     return login_user(db, payload)
-
-
-@router.post(
-    "/verify-otp",
-    response_model=MessageResponse,
-    summary="Verify the OTP and start a session",
-    description="On success, sets httpOnly `access_token` and `refresh_token` cookies.",
-    responses={400: {"model": ErrorResponse, "description": "Invalid or expired OTP"}},
-)
-def verify_otp_route(
-    payload: VerifyOTPRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-) -> MessageResponse:
-    limit_otp_verify(request, payload.email)
-    return verify_otp(db, payload, response)
-
-
-@router.post(
-    "/resend-otp",
-    response_model=MessageResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-    summary="Request a new OTP",
-)
-def resend_otp_route(
-    payload: ResendOTPRequest, request: Request, db: Session = Depends(get_db)
-) -> MessageResponse:
-    limit_otp_resend(request, payload.email)
-    return resend_otp(db, payload)
 
 
 @router.post(
