@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from core.security import decode_access_token
 from db.models import User
 from db.session import get_db
-from services.redis_layer import fetch_token_data, is_session_revoked
+from infrastructure.redis.token_cache import fetch_token_data
+from infrastructure.redis.revocation import is_session_revoked
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:

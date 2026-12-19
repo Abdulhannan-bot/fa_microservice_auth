@@ -20,7 +20,7 @@ from schemas.common import MessageResponse
 from schemas.otp import ResendOTPRequest, VerifyOTPRequest
 from services import otp_service
 from services.otp_service import PURPOSE_AUTH
-from services.redis_layer import (
+from infrastructure.redis.revocation import (
     is_session_revoked,
     revoke_all_user_sessions,
     revoke_token,
@@ -128,7 +128,7 @@ def register_user(db: Session, payload: RegisterRequest) -> MessageResponse:
     # keeps the CPU-heavy work outside any DB transaction.
     password_hash = get_password_hash(payload.password)
 
-    user = users.get_by_email(db, payload.email)
+    user = users.get_user_email(db, payload.email)
     created = False
     if user is None:
         try:
@@ -138,7 +138,7 @@ def register_user(db: Session, payload: RegisterRequest) -> MessageResponse:
         except IntegrityError:
             # Lost a race with a concurrent registration of the same email.
             db.rollback()
-            user = users.get_by_email(db, payload.email)
+            user = users.get_user_email(db, payload.email)
 
     if user is not None and (
         created
@@ -150,7 +150,7 @@ def register_user(db: Session, payload: RegisterRequest) -> MessageResponse:
 
 
 def login_user(db: Session, payload: LoginRequest) -> MessageResponse:
-    user = users.get_by_email(db, payload.email)
+    user = users.get_user_email(db, payload.email)
     user_id = user.id if user else None
     stored_hash = user.password_hash if user else _DUMMY_HASH
     db.rollback()  # return the pooled connection before the CPU-heavy hash check
@@ -169,7 +169,7 @@ def login_user(db: Session, payload: LoginRequest) -> MessageResponse:
 
 
 def verify_otp(db: Session, payload: VerifyOTPRequest, response: Response) -> MessageResponse:
-    user = users.get_by_email(db, payload.email)
+    user = users.get_user_email(db, payload.email)
     otp = otp_service.check(db, user, PURPOSE_AUTH, payload.otp)
     if otp is None:
         raise HTTPException(
@@ -188,7 +188,7 @@ def verify_otp(db: Session, payload: VerifyOTPRequest, response: Response) -> Me
 
 def resend_otp(db: Session, payload: ResendOTPRequest) -> MessageResponse:
     # Unknown email, or still inside the cooldown: do nothing, answer the same way.
-    user = users.get_by_email(db, payload.email)
+    user = users.get_user_email(db, payload.email)
     if user is not None and not otp_service.cooldown_active(db, user.id, PURPOSE_AUTH):
         otp_service.issue(db, user.id, payload.email, PURPOSE_AUTH)
     return MessageResponse(message=RESEND_MESSAGE)
@@ -209,7 +209,7 @@ def refresh_session(db: Session, refresh_token: str | None, response: Response) 
     if is_session_revoked(claims.get("jti"), claims["sub"], int(claims.get("iat", 0))):
         raise unauthorized
 
-    user = users.get_by_email(db, claims["sub"])
+    user = users.get_user_email(db, claims["sub"])
     if user is None or not user.is_verified:
         raise unauthorized
 

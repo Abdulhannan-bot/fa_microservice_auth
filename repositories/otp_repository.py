@@ -29,7 +29,7 @@ def upsert(
             code_hash=code_hash,
             expires_at=expires_at,
             last_sent_at=now,
-            attempt=0
+            attempts=0
         )
         db.add(otp)
     else:

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, status
 
-from services.redis_layer import consume_token_bucket
+from infrastructure.redis.token_bucket import consume_token_bucket
 
 
 @dataclass(frozen=True)

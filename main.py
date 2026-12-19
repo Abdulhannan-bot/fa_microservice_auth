@@ -10,7 +10,7 @@ from routers.auth import router as auth_router
 from routers.otp import router as otp_router
 from routers.password import router as password_router
 
-from services.redis_layer import redis_client
+from infrastructure.redis.client import redis_client
 
 settings = get_settings()
 logging.basicConfig(level=settings.LOG_LEVEL, format=settings.LOG_FORMAT)

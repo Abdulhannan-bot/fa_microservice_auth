@@ -110,6 +110,8 @@ class AppSettings(BaseSettings):
     CORS_ORIGINS: List[AnyHttpUrl] = []
     CORS_TRUSTED_ORIGINS: List[AnyHttpUrl] = []
 
+    OTP_PEPPER: SecretStr
+
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = "%(levelname)s:%(name)s:%(message)s"
 

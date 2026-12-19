@@ -17,7 +17,7 @@ RESET_MESSAGE = "Password updated. Please log in with your new password."
 
 def forgot_password(db: Session, payload: ForgotPasswordRequest) -> MessageResponse:
     # Same answer whether or not the account exists (no enumeration).
-    user = users.get_by_email(db, payload.email)
+    user = users.get_user_email(db, payload.email)
     if user is not None and not otp_service.cooldown_active(db, user.id, PURPOSE_PASSWORD_RESET):
         otp_service.issue(db, user.id, payload.email, PURPOSE_PASSWORD_RESET)
     return MessageResponse(message=FORGOT_MESSAGE)
@@ -27,7 +27,7 @@ def reset_password(db: Session, payload: ResetPasswordRequest) -> MessageRespons
     # Hash first: equalises timing for unknown emails, keeps CPU work outside the transaction.
     new_hash = get_password_hash(payload.new_password)
 
-    user = users.get_by_email(db, payload.email)
+    user = users.get_user_email(db, payload.email)
     otp = otp_service.check(db, user, PURPOSE_PASSWORD_RESET, payload.otp)
     if otp is None:
         raise HTTPException(
