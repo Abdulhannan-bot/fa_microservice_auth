@@ -1,4 +1,6 @@
 .DS_Store/*
+graphify-out/*
+.github/copilot-instructions.md
 # Python-generated files
 __pycache__/
 *.py[oc]

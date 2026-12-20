@@ -47,6 +47,7 @@ class SMTPSettings(BaseModel):
     USERNAME: str | None = None
     PASSWORD: SecretStr | None = None
     FROM_EMAIL: str | None = None
+    STARTTLS: bool = True # set SMTP__STARTTLS=false only for local Mailpit
 
 
 class BrokerSettings(BaseModel):
