@@ -43,4 +43,11 @@ celery.conf.update(
     task_ignore_result=True,  # fire-and-forget (emails); opt in per task if needed
     result_expires=3600,
     broker_connection_retry_on_startup=True,
+    task_publish_retry=True,
+    task_publish_retry_policy={
+        "max_retry": 2,
+        "interval_start": 0.0,
+        "interval_step": 0.2,
+        "interval_max": 0.5
+    }
 )

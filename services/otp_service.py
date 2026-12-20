@@ -6,10 +6,12 @@ from datetime import timedelta
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from kombu.exceptions import KombuError
 
 from core.config import get_settings
 from db.models import OTPCode, User, utcnow
 from repositories import otp_repository as otps
+from infrastructure.messaging.tasks import send_otp_email
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -36,9 +38,20 @@ def _hash(purpose: str, user_id: int, code: str) -> str:
 
 
 def _send(email: str, code: str, purpose: str) -> None:
-    # TODO: enqueue a Celery task after the DB commit.
+    """Enqueue the email. Must only be called after the DB commit succeeded."""
     if settings.DEBUG:
-        logger.debug("OTP[%s] for %s: %s", purpose, email, code)
+        logger.debug("OTP[%s] for %s: %s", purpose, email, code)  # local dev only
+    try:
+        send_otp_email.apply_async(
+            args=(email, code, purpose, OTP_TTL_SECONDS),
+            # Redact the code/email from worker logs, Flower and error trackers.
+            argsrepr=f"(<redacted>, <redacted>, {purpose!r}, {OTP_TTL_SECONDS})",
+            expires=OTP_TTL_SECONDS,  # never deliver a dead code
+        )
+    except (KombuError, OSError):
+        # Broker down. The row is committed and the user can resend, so don't 500
+        # (that would also leak whether the account exists).
+        logger.exception("Failed to enqueue OTP email purpose=%s", purpose)
 
 
 def cooldown_active(db: Session, user_id: int, purpose: str) -> bool:

@@ -6,7 +6,6 @@ from repositories import otp_repository as otps
 from repositories import user_repository as users
 from schemas.common import MessageResponse
 from schemas.password import ForgotPasswordRequest, ResetPasswordRequest
-from services.auth_service import revoke_all_sessions_for
 from services import otp_service
 from services.auth_service import revoke_all_sessions_for
 from services.otp_service import PURPOSE_AUTH, PURPOSE_PASSWORD_RESET

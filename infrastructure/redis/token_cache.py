@@ -19,13 +19,12 @@ from core.constants import (
     LOCK_WAIT_MAX_SLEEP,
     LOCK_WAIT_TOTAL_SECONDS,
     NEGATIVE_CACHE_TTL,
-    TOKEN_BLACKLIST_PREFIX,
     TOKEN_CACHE_PREFIX,
     TOKEN_CACHE_TTL,
     TOKEN_LOCK_PREFIX,
     TOKEN_LOCK_TTL,
-    USER_REVOKED_AFTER_PREFIX,
 )
+from infrastructure.redis import redis_client
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -37,18 +36,6 @@ class CacheResult:
     valid: bool  # positive entry
     data: dict[str, Any] | None = None
     error: bool = False  # Redis itself failed -> caller should bypass the cache
-
-
-_redis_url = settings.REDIS.URL if settings.REDIS and settings.REDIS.URL else "redis://localhost:6379/0"
-
-redis_client = redis.Redis.from_url(
-    _redis_url,
-    decode_responses=True,
-    socket_connect_timeout=5,
-    socket_timeout=5,
-    retry_on_timeout=True,
-    health_check_interval=30,
-)
 
 
 # ---------------------------------------------------------------- keys
@@ -219,109 +206,3 @@ def fetch_token_data(
     # 4) lock holder was slow or crashed -> direct load
     logger.warning("Lock wait timed out for %s, loading directly", get_token_hash(token))
     return loader(token)
-
-
-# ------------------------------------------------ RATE LIMITING (Lua, atomic)
-# _TOKEN_BUCKET = redis_client.register_script(
-#     """
-#     local t = redis.call("TIME")
-#     local now = tonumber(t[1]) + tonumber(t[2])/1000000
-#     local capacity, refill_rate = tonumber(ARGV[1]), tonumber(ARGV[2])
-#     local requested, ttl = tonumber(ARGV[3]), tonumber(ARGV[4])
-
-#     local data = redis.call("HMGET", KEYS[1], "tokens", "last_refill")
-#     local tokens, last_refill = tonumber(data[1]), tonumber(data[2])
-#     if tokens == nil then
-#         tokens, last_refill = capacity, now
-#     end
-
-#     tokens = math.min(capacity, tokens + math.max(0, now - last_refill) * refill_rate)
-
-#     local allowed = 0
-#     if tokens >= requested then
-#         tokens = tokens - requested
-#         allowed = 1
-#     end
-
-#     redis.call("HSET", KEYS[1], "tokens", tokens, "last_refill", now)
-#     redis.call("EXPIRE", KEYS[1], ttl)
-#     return {allowed, tostring(tokens)}
-#     """
-# )
-
-
-# def consume_token_bucket(
-#     key: str,
-#     capacity: int,
-#     refill_per_second: float,
-#     requested: int = 1,
-#     fail_open: bool = True,
-# ) -> tuple[bool, float]:
-#     ttl = math.ceil(capacity / refill_per_second) * 2
-#     try:
-#         allowed, tokens = _TOKEN_BUCKET(
-#             keys=[key], args=[capacity, refill_per_second, requested, ttl]
-#         )
-#         return allowed == 1, float(tokens)
-#     except redis.RedisError:
-#         logger.exception("Token bucket Redis error")
-#         return (True, 0.0) if fail_open else (False, 0.0)
-
-
-# # ------------------------------------------------------------ revocation
-# def revoke_token(jti: str, ttl_seconds: int, token: str | None = None) -> bool:
-#     """
-#     Denylist a token for the rest of its natural life and drop its cache entry.
-#     The denylist entry is the source of truth; the cache DEL is hygiene.
-#     """
-#     if ttl_seconds <= 0:
-#         return True
-#     try:
-#         pipe = redis_client.pipeline(transaction=True)
-#         pipe.setex(f"{TOKEN_BLACKLIST_PREFIX}{jti}", ttl_seconds, "1")
-#         if token:
-#             pipe.delete(get_cache_key(token))
-#         pipe.execute()
-#         return True
-#     except redis.RedisError:
-#         logger.exception("Failed to revoke token")
-#         return False
-
-
-# def is_token_revoked(jti: str, fail_open: bool = True) -> bool:
-#     try:
-#         return bool(redis_client.exists(f"{TOKEN_BLACKLIST_PREFIX}{jti}"))
-#     except redis.RedisError:
-#         logger.exception("Revocation check failed")
-#         return not fail_open
-
-
-# def _user_revocation_key(sub: str) -> str:
-#     # hashed so emails (PII) never appear in Redis keys or MONITOR output
-#     return f"{USER_REVOKED_AFTER_PREFIX}{hashlib.sha256(sub.encode('utf-8')).hexdigest()[:32]}"
-
-
-# def revoke_all_user_sessions(sub: str, ttl_seconds: int) -> bool:
-#     """Invalidate every token issued to `sub` at or before now."""
-#     try:
-#         redis_client.setex(_user_revocation_key(sub), ttl_seconds, int(time.time()))
-#         return True
-#     except redis.RedisError:
-#         logger.exception("Failed to revoke all sessions")
-#         return False
-
-
-# def is_session_revoked(jti: str | None, sub: str, iat: int, fail_open: bool = True) -> bool:
-#     """One Redis round trip: per-token revocation (logout) + per-user revocation (logout-all)."""
-#     try:
-#         pipe = redis_client.pipeline(transaction=False)
-#         pipe.exists(f"{TOKEN_BLACKLIST_PREFIX}{jti or '_'}")
-#         pipe.get(_user_revocation_key(sub))
-#         token_revoked, revoked_after = pipe.execute()
-#     except redis.RedisError:
-#         logger.exception("Revocation check failed")
-#         return not fail_open
-
-#     if token_revoked:
-#         return True
-#     return revoked_after is not None and iat <= int(revoked_after)
