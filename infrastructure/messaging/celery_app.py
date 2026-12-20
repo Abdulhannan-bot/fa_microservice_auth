@@ -25,7 +25,7 @@ celery = Celery(
     "auth_service",
     broker=broker_url,
     backend=result_backend,
-    include=["services.tasks"],
+    include=["infrastructure.messaging.tasks"],
 )
 
 celery.conf.update(

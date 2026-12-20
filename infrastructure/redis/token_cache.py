@@ -1,7 +1,6 @@
 import hashlib
 import json
 import logging
-import math
 import random
 import time
 import uuid
@@ -24,7 +23,7 @@ from core.constants import (
     TOKEN_LOCK_PREFIX,
     TOKEN_LOCK_TTL,
 )
-from infrastructure.redis import redis_client
+from infrastructure.redis.client import redis_client
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
